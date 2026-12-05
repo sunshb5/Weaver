@@ -1,0 +1,10 @@
+storm: Maria 2018
+scope: single-case tuned
+tracker:
+  continuation_radius_km: 445.0
+  diagnostic_radius_km: 278.0
+  min_abs_vorticity_s-1: 5.0e-05
+  min_10m_wind_ms: 8.0
+  turn_angle_deg: 45.0
+  land_threshold: 0.5
+  warm_core_percentile: 90.0

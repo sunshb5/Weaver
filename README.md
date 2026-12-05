@@ -3,23 +3,27 @@
 Official research code for **WEAVER: Global Weather Forecasting with
 Cross-Variable Interactions and Region-Guided Expert Routing**.
 
-This repository provides the paper's WEAVER implementation, including training
-from random initialization, checkpoint evaluation, single-step diagnostics,
-and physical-unit autoregressive prediction.
+This release contains the paper's WEAVER model, training and evaluation code,
+configuration snapshots, low-level diagnostics, and physical-unit
+autoregressive prediction. Supplementary notes and baseline/ablation
+configurations are kept under `docs/`; raw data, logs, result payloads, and
+checkpoints remain outside ordinary Git.
 
 ## Architecture
 
 [![WEAVER architecture](assets/weaver_overview.png)](Weaver-overview.pdf)
 
+Click the figure to open the vector PDF.
+
 ## What is included
 
 ```text
 Weaver/
-├── configs/weaver.yaml         # paper training configuration
+├── configs/weaver.yaml         # end-to-end training configuration
 ├── train.py                    # Lightning/FSDP training
 ├── predict.py                  # physical-unit autoregressive forecast
 ├── infer.py                    # low-level normalized-increment diagnostic
-├── evaluate.py                 # paper RMSE protocol
+├── evaluate.py                 # paper RMSE/ACC protocol
 ├── requirements.txt            # runtime, data, and test dependencies
 ├── weaver/                     # paper-aligned model, data, and preprocessing
 ├── scripts/                    # data/region preparation utilities
@@ -31,9 +35,14 @@ Weaver/
 ├── checkpoints/                # separately distributed model weights
 ├── tests/                      # release invariants and rollout tests
 ├── Weaver-overview.pdf         # architecture figure
+├── docs/                       # scale, compute, ablation, and result summaries
 ├── MODEL_CARD.md
 └── CITATION.cff
 ```
+
+See [`docs/README.md`](docs/README.md) for the supplementary material index.
+The response-facing evidence package is in
+[`docs/REBUTTAL_SUPPORT.md`](docs/REBUTTAL_SUPPORT.md).
 
 ### Paper names and implementation names
 
@@ -168,12 +177,14 @@ Submit dependent stages only after the preceding jobs finish successfully (or
 use `sbatch --dependency=afterok:<jobid>`). Generated maps must have shapes
 `(8192,)` and `(9, 9)`.
 
-## Training from scratch
+## Training
 
-The configuration matches the paper: AdamW (`beta1=0.9`, `beta2=0.95`, weight
-decay `1e-5`), batch size 2 per GPU on 16 H100 GPUs, linear warmup for 10
-epochs to `1.25e-4`, cosine decay, at most 150 epochs, and selection by the
-lowest 24-hour validation weighted MSE.
+`configs/weaver.yaml` corresponds to the training setup described in the
+paper: AdamW, batch size 2 per GPU on 16 H100 GPUs, up to 100 epochs, and
+checkpoint selection by the lowest 24-hour validation weighted MSE.
+
+The optimizer uses `beta1=0.9`, `beta2=0.95`, weight decay `1e-5`, and cosine
+decay after the linear warm-up.
 
 ```bash
 sbatch --export=ALL,DATA_ROOT=/data/weaver_h5,OUTPUT_ROOT=$PWD/outputs/run1 jobs/train.slurm
@@ -185,8 +196,8 @@ Before a long run, validate the training/data path with one GPU and one batch:
 sbatch --export=ALL,DATA_ROOT=/data/weaver_h5 jobs/train_smoke.slurm
 ```
 
-Training defaults to random initialization and never deletes existing output.
-It does not load the released inference checkpoint. Resume is explicit:
+The end-to-end configuration starts from random initialization and does not
+load the released inference checkpoint. Resume is explicit:
 
 ```bash
 sbatch --export=ALL,DATA_ROOT=/data/weaver_h5,OUTPUT_ROOT=$PWD/outputs/run1,RESUME=auto jobs/train.slurm
@@ -219,9 +230,9 @@ shape. A JSON sidecar records the horizon, participating base intervals,
 checkpoint, shape, and variables. To export an input from the project HDF5
 format, use `scripts/export_h5_input.py` inside a compute job.
 
-`infer.py` provides architecture and checkpoint diagnostics using normalized
-tensors. It produces one predicted increment; use `predict.py` for complete
-physical-unit forecasts.
+`infer.py` is retained only for architecture/checkpoint diagnostics. Its input
+and output are normalized tensors, and its output is one predicted increment,
+not a complete weather forecast.
 
 The released checkpoint already uses the current module names and requires no
 key migration.
@@ -229,14 +240,14 @@ key migration.
 ## Paper evaluation
 
 Evaluation performs the same autoregressive 6/12/24-hour ensemble and reports
-latitude-weighted RMSE:
+latitude-weighted RMSE and ACC relative to bundled training climatology:
 
 ```bash
 sbatch --export="ALL,DATA_ROOT=/data/weaver_h5,OUTPUT=$PWD/outputs/test_metrics.json,LEAD_TIMES=24 72 120 240" jobs/evaluate.slurm
 ```
 
 Checkpoint loading is strict: missing or unexpected parameters terminate the
-run to prevent invalid metrics. Use `--resume-from` when
+run rather than silently producing invalid metrics. Use `--resume-from` when
 invoking `evaluate.py` directly inside an allocation to continue an evaluation.
 
 ## Typhoon track case study

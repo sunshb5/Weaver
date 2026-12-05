@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate a WEAVER checkpoint with latitude-weighted RMSE.
+"""Evaluate a WEAVER checkpoint with latitude-weighted RMSE and ACC.
 
 The evaluator caches rollouts shared by multiple lead times and can resume
 from a JSON progress checkpoint.
@@ -138,6 +138,13 @@ def build_datamodule(cfg: dict, lead_times=None):
     return MultiStepDataRandomizedModule(**data_cfg)
 
 
+def load_climatology(clim_path: str, variables: list, device: str = "cuda"):
+    """Load climatology in the configured variable order."""
+    clim_dict = dict(np.load(clim_path, allow_pickle=False))
+    clim = np.stack([clim_dict[v] for v in variables], axis=0)  # [V, H, W]
+    return torch.from_numpy(clim).to(device)
+
+
 # ── Rollout cache ────────────────────────────────────────────────────────────
 
 
@@ -207,6 +214,7 @@ def run_evaluation(
     model: WeatherForecastModule,
     datamodule: MultiStepDataRandomizedModule,
     device: str = "cuda",
+    clim_path: str = None,
     variables: list = None,
     batch_size: int = None,
     lead_times: list = None,
@@ -214,7 +222,7 @@ def run_evaluation(
     checkpoint_path: str = None,
     max_batches: int = None,
 ):
-    """Compute RMSE for each variable and requested lead time."""
+    """Compute RMSE and ACC for each variable and requested lead time."""
     datamodule.setup("test")
     bs = batch_size if batch_size is not None else datamodule.hparams.val_batch_size
     n_test = len(datamodule.data_test)
@@ -248,6 +256,14 @@ def run_evaluation(
         eval_vars = all_variables
         eval_indices = list(range(len(all_variables)))
 
+    # Load climatology for ACC when available.
+    clim_t = None
+    if clim_path and os.path.exists(clim_path):
+        clim_t = load_climatology(clim_path, all_variables, device)
+        print(f"Loaded climatology from: {clim_path}  shape={clim_t.shape}")
+    elif clim_path:
+        print(f"[WARN] Climatology file not found: {clim_path}, skipping ACC")
+
     # Compute latitude weights once.
     w_lat_np = np.cos(np.deg2rad(lat))
     w_lat_np = w_lat_np / w_lat_np.mean()
@@ -276,7 +292,15 @@ def run_evaluation(
         for lt in eval_lead_times:
             accum[lt] = {}
             for v in eval_vars:
-                accum[lt][v] = {"rmse_sum": 0.0, "n": 0}
+                acc = {"rmse_sum": 0.0, "n": 0}
+                if clim_t is not None:
+                    acc.update({
+                        "sum_pred": 0.0, "sum_y": 0.0, "sum_w": 0.0,
+                        "sum_w_pred": 0.0, "sum_w_y": 0.0,
+                        "sum_w_pred_y": 0.0, "sum_w_pred2": 0.0, "sum_w_y2": 0.0,
+                        "n_elements": 0,
+                    })
+                accum[lt][v] = acc
         resume_batch_idx = -1
         print(f"Starting new evaluation on {n_test} test samples ({n_total_batches} batches)")
 
@@ -285,7 +309,8 @@ def run_evaluation(
     if skip_batches > 0:
         if skip_batches >= n_total_batches:
             print(f"[WARN] resume batch {resume_batch_idx} >= total {n_total_batches}, nothing to do.")
-            return _finalize_results(accum, eval_lead_times, eval_vars)
+            has_acc = clim_t is not None
+            return _finalize_results(accum, eval_lead_times, eval_vars, has_acc)
 
         from itertools import islice
         loader_iter = islice(iter(loader), skip_batches, None)
@@ -350,6 +375,21 @@ def run_evaluation(
                     accum[lt][var]["rmse_sum"] += per_sample_rmse.sum().item()
                     accum[lt][var]["n"] += b
 
+                    # ACC.
+                    if clim_t is not None:
+                        pred_anom = pred_phys[:, vi] - clim_t[vi]
+                        y_anom = y_phys[:, vi] - clim_t[vi]
+                        d_acc = accum[lt][var]
+                        d_acc["sum_pred"] += pred_anom.sum().item()
+                        d_acc["sum_y"] += y_anom.sum().item()
+                        d_acc["sum_w"] += (w_lat_t * torch.ones_like(pred_anom)).sum().item()
+                        d_acc["sum_w_pred"] += (w_lat_t * pred_anom).sum().item()
+                        d_acc["sum_w_y"] += (w_lat_t * y_anom).sum().item()
+                        d_acc["sum_w_pred_y"] += (w_lat_t * pred_anom * y_anom).sum().item()
+                        d_acc["sum_w_pred2"] += (w_lat_t * pred_anom ** 2).sum().item()
+                        d_acc["sum_w_y2"] += (w_lat_t * y_anom ** 2).sum().item()
+                        d_acc["n_elements"] += pred_anom.numel()
+
             if (batch_idx + 1) % 10 == 0:
                 print(f"  Processed {batch_idx + 1}/{n_total_batches} batches")
 
@@ -358,11 +398,12 @@ def run_evaluation(
                 save_checkpoint(checkpoint_path, accum, batch_idx)
 
     # Finalize results.
-    return _finalize_results(accum, eval_lead_times, eval_vars)
+    has_acc = clim_t is not None
+    return _finalize_results(accum, eval_lead_times, eval_vars, has_acc)
 
 
-def _finalize_results(accum, eval_lead_times, eval_vars):
-    """Finalize RMSE from accumulated statistics."""
+def _finalize_results(accum, eval_lead_times, eval_vars, has_acc: bool):
+    """Finalize RMSE and ACC from accumulated statistics."""
     results = []
     for lt in sorted(accum.keys()):
         entry = {"lead_time": lt, "metrics": []}
@@ -371,15 +412,39 @@ def _finalize_results(accum, eval_lead_times, eval_vars):
             s, n = d["rmse_sum"], d["n"]
             rmse = float(s / n) if n > 0 else float("nan")
 
-            entry["metrics"].append({"variable": var, "rmse": round(rmse, 6)})
+            metric = {"variable": var, "rmse": round(rmse, 6)}
+
+            if has_acc:
+                # ACC uses the latitude-weighted global mean.  Since the
+                # latitude weights are not spatially uniform, an unweighted
+                # mean here would not describe the same weighted population
+                # as the covariance terms below.
+                p_mean = d["sum_w_pred"] / d["sum_w"]
+                y_mean = d["sum_w_y"] / d["sum_w"]
+
+                numerator = (d["sum_w_pred_y"]
+                             - y_mean * d["sum_w_pred"]
+                             - p_mean * d["sum_w_y"]
+                             + p_mean * y_mean * d["sum_w"])
+                denom_p = (d["sum_w_pred2"]
+                           - 2 * p_mean * d["sum_w_pred"]
+                           + p_mean ** 2 * d["sum_w"])
+                denom_y = (d["sum_w_y2"]
+                           - 2 * y_mean * d["sum_w_y"]
+                           + y_mean ** 2 * d["sum_w"])
+
+                acc_val = numerator / np.sqrt(denom_p * denom_y) if (denom_p * denom_y) > 0 else float("nan")
+                metric["acc"] = round(acc_val, 6)
+
+            entry["metrics"].append(metric)
         results.append(entry)
-    return results
+    return results, has_acc
 
 
 # ── Result formatting ────────────────────────────────────────────────────────
 
 
-def print_results(results):
+def print_results(results, has_acc: bool):
     """Print a compact metrics table."""
     variables = [m["variable"] for m in results[0]["metrics"]]
     lead_times = [r["lead_time"] for r in results]
@@ -410,16 +475,43 @@ def print_results(results):
         print(f"  {np.mean(rmse_vals):>{metric_w}.4f}", end="")
     print()
 
+    if has_acc:
+        print("\n" + "=" * 110)
+        print("ACC (Anomaly Correlation Coefficient, higher is better)")
+        print(f"\n{'Variable':<{col_w}}", end="")
+        for lt in lead_times:
+            print(f"  ACC ({lt:>3d}h)", end="")
+        print()
+
+        print("-" * (col_w + 15 * len(lead_times)))
+        for vi, var in enumerate(variables):
+            print(f"{var:<{col_w}}", end="")
+            for ri in range(len(lead_times)):
+                acc = results[ri]["metrics"][vi].get("acc", float("nan"))
+                print(f"  {acc:>{metric_w}.4f}", end="")
+            print()
+
+        print("\n" + "-" * 80)
+        print(f"{'Mean ACC (all vars)':<{col_w}}", end="")
+        for ri in range(len(lead_times)):
+            acc_vals = [results[ri]["metrics"][vi].get("acc", float("nan"))
+                        for vi in range(len(variables))]
+            valid = [a for a in acc_vals if not np.isnan(a)]
+            print(f"  {np.mean(valid):>{metric_w}.4f}" if valid else "       N/A", end="")
+        print()
+
     key_vars = ["2m_temperature", "10m_u_component_of_wind",
                 "10m_v_component_of_wind", "mean_sea_level_pressure",
                 "geopotential_500", "temperature_500"]
     present_keys = [v for v in key_vars if v in variables]
     if present_keys:
         print("\n" + "=" * 110)
+        cols = ["RMSE"] + (["ACC"] if has_acc else [])
         print("Key variables")
         header = f"{'Variable':<{col_w}}"
-        for lt in lead_times:
-            header += f"  RMSE ({lt:>3d}h)"
+        for col in cols:
+            for lt in lead_times:
+                header += f"  {col} ({lt:>3d}h)"
         print(header)
         print("-" * len(header))
 
@@ -428,6 +520,10 @@ def print_results(results):
             print(f"{var:<{col_w}}", end="")
             for ri in range(len(lead_times)):
                 print(f"  {results[ri]['metrics'][vi]['rmse']:>{metric_w}.4f}", end="")
+            if has_acc:
+                for ri in range(len(lead_times)):
+                    acc = results[ri]["metrics"][vi].get("acc", float("nan"))
+                    print(f"  {acc:>{metric_w}.4f}", end="")
             print()
 
     print("=" * 110 + "\n")
@@ -446,6 +542,10 @@ def main():
                         help="Path to checkpoint")
     parser.add_argument("--output", "-o", default=None,
                         help="Path to save JSON metrics (optional)")
+    parser.add_argument(
+        "--clim", default=None,
+        help="Path to climatology npz file (default: assets/statistics beside --config; set to '' to skip ACC)",
+    )
     parser.add_argument("--lead-times", nargs="+", type=int, default=None,
                         help="Lead times to evaluate (default: config val_lead_times)")
     parser.add_argument("--device", default="cuda",
@@ -494,7 +594,15 @@ def main():
         lead_times,
     )
 
-    # --- 5. Run evaluation ---
+    # --- 5. Resolve climatology ---
+    clim_path = (
+        args.clim if args.clim is not None
+        else str(resolve_config_path(
+            "assets/statistics/clim.npz", cfg["_config_dir"]
+        ))
+    )
+
+    # --- 6. Run evaluation ---
     datamodule.setup("test")
     n_test = len(datamodule.data_test)
     print(f"\nRunning evaluation on {n_test} test samples...")
@@ -503,8 +611,8 @@ def main():
     if ckpt_path is None and args.output:
         ckpt_path = args.output + ".checkpoint"
 
-    results = run_evaluation(
-        model, datamodule, device=args.device,
+    results, has_acc = run_evaluation(
+        model, datamodule, device=args.device, clim_path=clim_path,
         variables=args.variables, batch_size=args.batch_size,
         lead_times=lead_times,
         resume_from=args.resume_from,
@@ -512,8 +620,8 @@ def main():
         max_batches=args.max_batches,
     )
 
-    # --- 6. Write output ---
-    print_results(results)
+    # --- 7. Write output ---
+    print_results(results, has_acc)
 
     if args.output:
         os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)

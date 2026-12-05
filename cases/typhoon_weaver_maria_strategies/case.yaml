@@ -1,0 +1,36 @@
+case_id: maria_2018_weaver_rollout_strategies
+forecast_policy: weaver_temporal_strategies
+storm:
+  name: MARIA
+  season: 2018
+  basin: WP
+  start_time: '2018-07-03T00:00:00Z'
+  input_h5: stormer-main/data/h5/test/2018_0732.h5
+  ibtracs_csv: weaver_core/cases/typhoon_10day/data/ibtracs/ibtracs.WP.list.v04r01.csv
+forecast:
+  lead_hours: 240
+  step_hours: 6
+  rollout_interval_hours: 6
+tracker:
+  continuation_radius_km: 445.0
+  diagnostic_radius_km: 278.0
+  min_abs_vorticity_s-1: 5.0e-05
+  min_10m_wind_ms: 8.0
+  warm_core_percentile: 90.0
+  turn_angle_deg: 45.0
+  land_threshold: 0.5
+plot:
+  highlighted_models: [fixed6, greedy_longest, divisible_ensemble, schedule_ensemble]
+  muted_alpha: 0.28
+  muted_linewidth: 1.0
+  highlighted_linewidth: 2.6
+  basemap_geojson: weaver_core/cases/typhoon_10day/data/maps/ne_110m_admin_0_countries.geojson
+output_dir: cases/typhoon_weaver_maria_strategies
+comparison_note: >-
+  One Weaver checkpoint and one initial state; only the deterministic temporal
+  rollout/composition policy changes. No strategy uses IBTrACS during inference.
+models:
+  - {id: fixed6, label: "Weaver 6 h chain"}
+  - {id: greedy_longest, label: "Weaver 24/12/6 hierarchy"}
+  - {id: divisible_ensemble, label: "Weaver divisible-interval ensemble"}
+  - {id: schedule_ensemble, label: "Weaver three-schedule ensemble"}

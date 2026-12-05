@@ -1,0 +1,29 @@
+# Five 2018 western-North-Pacific cases for the same 0--240 h protocol.
+# Every start is six-hourly, maps to an existing test HDF5 file, and retains
+# a complete ten-day IBTrACS window.
+cases:
+  - id: maria_2018
+    name: MARIA
+    start_time: "2018-07-03T00:00:00Z"
+    input_h5: stormer-main/data/h5/test/2018_0732.h5
+    type: long westward track
+  - id: jebi_2018
+    name: JEBI
+    start_time: "2018-08-27T00:00:00Z"
+    input_h5: stormer-main/data/h5/test/2018_0952.h5
+    type: recurvature and Japan landfall
+  - id: mangkhut_2018
+    name: MANGKHUT
+    start_time: "2018-09-07T12:00:00Z"
+    input_h5: stormer-main/data/h5/test/2018_0998.h5
+    type: intense westward track and Luzon landfall
+  - id: kong_rey_2018
+    name: KONG-REY
+    start_time: "2018-09-27T12:00:00Z"
+    input_h5: stormer-main/data/h5/test/2018_1078.h5
+    type: recurvature
+  - id: yutu_2018
+    name: YUTU
+    start_time: "2018-10-23T12:00:00Z"
+    input_h5: stormer-main/data/h5/test/2018_1182.h5
+    type: westward track and Philippine landfall

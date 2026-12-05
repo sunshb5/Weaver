@@ -1,0 +1,81 @@
+archive:
+  name: typhoon_strategy_updated
+  lead_hours: 240
+  output_cadence_hours: 6
+  verification: IBTrACS
+  cases:
+    - yutu_2018_main_table
+    - maria_2018
+    - jebi_2018
+    - mangkhut_2018
+    - kong_rey_2018
+    - jelawat_2018
+    - soulik_2018
+    - trami_2018
+    - usagi_2018
+    - man_yi_2018
+  interactive_viewer: results/<case>/interactive_dashboard.html
+
+models:
+  - id: weaver
+    label: Weaver (ours)
+    strategy: three_schedule_ensemble
+    intervals_hours: [6, 12, 24]
+    checkpoint: weaver_core/checkpoints/weaver_weights.ckpt
+  - id: weaver_hierarchy_24_12_6
+    label: Weaver 24/12/6 hierarchy
+    strategy: hierarchy_24_12_6
+    intervals_hours: [6, 12, 24]
+    checkpoint: weaver_core/checkpoints/weaver_weights.ckpt
+  - id: weaver_divisible_interval
+    label: Weaver divisible-interval ensemble
+    strategy: divisible_interval_ensemble
+    intervals_hours: [6, 12, 24]
+    checkpoint: weaver_core/checkpoints/weaver_weights.ckpt
+  - id: stormer
+    label: Stormer
+    strategy: three_schedule_ensemble
+    intervals_hours: [6, 12, 24]
+    checkpoint: stormer-main/pretrain_one_step_16gpu/checkpoints/epoch_098.ckpt
+  - id: afno
+    label: AFNO (FourCastNet)
+    strategy: fixed_6h
+    intervals_hours: [6]
+    checkpoint: stormer-main/results/scan/scan_afno_xl_ft/checkpoints/last.ckpt
+  - id: pangu
+    label: Pangu-Weather
+    strategy: pangu_greedy
+    intervals_hours: [6, 24]
+    checkpoints:
+      6: stormer-main/results/scan/scan_pangu_p45/checkpoints/epoch_084.ckpt
+      24: stormer-main/results/scan/scan_pangu_p3_24h_transfer/checkpoints/epoch_181.ckpt
+    transfer_base_checkpoint: stormer-main/results/scan/scan_pangu_p3/checkpoints/epoch_088.ckpt
+  - id: graphcast
+    label: GraphCast
+    strategy: fixed_6h
+    intervals_hours: [6]
+    checkpoint: stormer-main/results/scan/scan_graphcast_l/checkpoints/epoch_096.ckpt
+  - id: arrow_moe
+    label: ARROW-MoE
+    strategy: three_schedule_ensemble
+    intervals_hours: [6, 12, 24]
+    checkpoint: stormer-arrow-moe/results/pretrain/pretrain_one_step_moe/checkpoints/epoch_099.ckpt
+
+source_outputs:
+  yutu_2018_main_table: weaver_core/cases/typhoon_10day/outputs/yutu_2018_main_table
+  maria_2018: weaver_core/cases/typhoon_multi_10day/outputs/maria_2018
+  jebi_2018: weaver_core/cases/typhoon_multi_10day/outputs/jebi_2018
+  mangkhut_2018: weaver_core/cases/typhoon_multi_10day/outputs/mangkhut_2018
+  kong_rey_2018: weaver_core/cases/typhoon_multi_10day/outputs/kong_rey_2018
+
+generated_outputs:
+  root: weaver_core/cases/typhoon_strategy_updated/results
+  forecast_archive_count: 80
+  report_count: 10
+  interactive_dashboard_count: 10
+  slurm_job: 187358
+  slurm_state: COMPLETED
+  strategy_update_job: 187381
+  strategy_update_state: COMPLETED
+  additional_sample_array: 187382
+  additional_sample_array_state: COMPLETED

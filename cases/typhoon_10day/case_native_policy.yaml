@@ -1,0 +1,92 @@
+# Additional native-policy counterpart to case.yaml.  The fixed-6h experiment
+# remains untouched in outputs/yutu_2018_main_table/.
+case_id: yutu_2018_native_policy_10day
+forecast_policy: model_native_greedy
+storm:
+  name: YUTU
+  season: 2018
+  basin: WP
+  start_time: "2018-10-23T12:00:00Z"
+  input_h5: stormer-main/data/h5/test/2018_1182.h5
+  ibtracs_csv: weaver_core/cases/typhoon_10day/data/ibtracs/ibtracs.WP.list.v04r01.csv
+
+forecast:
+  lead_hours: 240
+  step_hours: 6
+
+tracker:
+  continuation_radius_km: 445.0
+  diagnostic_radius_km: 278.0
+  min_abs_vorticity_s-1: 5.0e-5
+  min_10m_wind_ms: 8.0
+  turn_angle_deg: 45.0
+  land_threshold: 0.5
+
+plot:
+  highlighted_models: [weaver, stormer, afno, pangu, graphcast, arrow_moe]
+  muted_alpha: 0.28
+  muted_linewidth: 1.0
+  highlighted_linewidth: 2.8
+  basemap_geojson: weaver_core/cases/typhoon_10day/data/maps/ne_110m_admin_0_countries.geojson
+
+output_dir: cases/typhoon_10day/outputs/yutu_2018_native_policy
+comparison_note: >-
+  Native-policy counterpart: each model uses the longest available learned
+  interval at every valid time (Pangu-style greedy composition). Weaver,
+  Stormer and ARROW-MoE use 24/12/6 h; local Pangu uses its matching p45 24 h
+  p3 transfer checkpoint plus the 6 h checkpoint for remainders; AFNO and
+  GraphCast only provide 6 h checkpoints and therefore remain 6 h iterative.
+
+models:
+  - id: weaver
+    label: Weaver (ours)
+    kind: weaver
+    project_dir: weaver_core
+    config: weaver_core/configs/weaver.yaml
+    checkpoint: weaver_core/checkpoints/weaver_weights.ckpt
+    native_policy: {intervals: [6, 12, 24]}
+
+  - id: stormer
+    label: Stormer
+    kind: stormer
+    project_dir: stormer-main
+    config: stormer-main/pretrain_one_step_16gpu/config.yaml
+    checkpoint: stormer-main/pretrain_one_step_16gpu/checkpoints/epoch_098.ckpt
+    native_policy: {intervals: [6, 12, 24]}
+
+  - id: afno
+    label: AFNO (FourCastNet)
+    kind: stormer
+    project_dir: stormer-main
+    config: stormer-main/results/scan/scan_afno_xl_ft/config.yaml
+    checkpoint: stormer-main/results/scan/scan_afno_xl_ft/checkpoints/last.ckpt
+    native_policy: {intervals: [6]}
+
+  - id: pangu
+    label: Pangu-Weather
+    kind: stormer
+    project_dir: stormer-main
+    config: stormer-main/results/scan/scan_pangu_p45/config.yaml
+    checkpoint: stormer-main/results/scan/scan_pangu_p45/checkpoints/epoch_084.ckpt
+    native_policy:
+      intervals: [6, 24]
+      variants:
+        24:
+          config: stormer-main/results/scan/scan_pangu_p3_24h_transfer/config.yaml
+          checkpoint: stormer-main/results/scan/scan_pangu_p3_24h_transfer/checkpoints/epoch_181.ckpt
+
+  - id: graphcast
+    label: GraphCast
+    kind: stormer
+    project_dir: stormer-main
+    config: stormer-main/results/scan/scan_graphcast_l/config.yaml
+    checkpoint: stormer-main/results/scan/scan_graphcast_l/checkpoints/epoch_096.ckpt
+    native_policy: {intervals: [6]}
+
+  - id: arrow_moe
+    label: ARROW-MoE
+    kind: stormer
+    project_dir: stormer-arrow-moe
+    config: stormer-arrow-moe/results/pretrain/pretrain_one_step_moe/config.yaml
+    checkpoint: stormer-arrow-moe/results/pretrain/pretrain_one_step_moe/checkpoints/epoch_099.ckpt
+    native_policy: {intervals: [6, 12, 24]}

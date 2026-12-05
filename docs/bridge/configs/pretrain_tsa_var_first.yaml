@@ -1,0 +1,171 @@
+# ==============================================================================
+# Stormer-TSA 配置（设计 B：跨通道 TSA，K=9 聚合）
+# ==============================================================================
+# 对齐 stormer-main 的 pretrain_final.yaml（patch=4, depth=16, lr=3e-4, batch=4）
+# 基线 = stormer-main/results/pretrain/pretrain_one_step_16gpu/（pretrain_final 运行）
+# 也与 koppencast-swin 同基础配置，三者可比
+# 数据共享 stormer-main/data/h5（不复制）
+
+seed_everything: 42
+
+# ---------------------------- TRAINER -----------------------------------------
+trainer:
+  default_root_dir: ${WORKSPACE}/experiments/stormer-tsa/results/tsa_pretrain/
+
+  precision: 16-mixed
+
+  devices: 8
+  num_nodes: 2
+  accelerator: gpu
+  strategy: ddp
+
+  min_epochs: 1
+  max_epochs: 100
+  enable_progress_bar: true
+
+  sync_batchnorm: True
+  enable_checkpointing: True
+  num_sanity_val_steps: 1
+
+  fast_dev_run: false
+
+  logger:
+    class_path: lightning.pytorch.loggers.wandb.WandbLogger
+    init_args:
+      project: 'stormer-tsa'
+      save_dir: ${trainer.default_root_dir}/pretrain_tsa_var_first
+      name: pretrain_tsa_var_first
+
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.LearningRateMonitor
+      init_args:
+        logging_interval: "step"
+
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        dirpath: "${trainer.default_root_dir}/pretrain_tsa_var_first/checkpoints"
+        monitor: "val/w_mse_aggregate_72_hrs_ensemble_mean"
+        mode: "min"
+        save_top_k: 1
+        save_last: True
+        verbose: False
+        filename: "epoch_{epoch:03d}"
+        auto_insert_metric_name: False
+
+    - class_path: lightning.pytorch.callbacks.EarlyStopping
+      init_args:
+        monitor: "val/w_mse_aggregate_72_hrs_ensemble_mean"
+        mode: "min"
+        patience: 10
+        min_delta: 0.
+
+    - class_path: lightning.pytorch.callbacks.RichModelSummary
+      init_args:
+        max_depth: -1
+
+    - class_path: lightning.pytorch.callbacks.TQDMProgressBar
+
+    - class_path: stormer.utils.loss_logger.LossLogger
+      init_args:
+        save_dir: "${trainer.default_root_dir}/pretrain_tsa_var_first"
+
+# ---------------------------- MODEL -------------------------------------------
+model:
+  weighted_loss: True
+  lr: 2e-4                # 方案A：从线性缩放值(1.5e-4)略微调大，修正原配置尾段未完全收敛
+  beta_1: 0.9
+  beta_2: 0.95
+  weight_decay: 1e-5
+  warmup_epochs: 5        # pretrain_final 原值
+  max_epochs: 100
+  warmup_start_lr: 5e-9
+  eta_min: 5e-7           # 方案A：从2.5e-7略微调大(回pretrain_final原值)，尾段保持学习到地板
+  pretrained_path: null
+
+  net:
+    class_path: stormer.models.hub.stormer_var_first.StormerVarFirst
+    init_args:
+      variables: [
+        "2m_temperature",
+        "10m_u_component_of_wind",
+        "10m_v_component_of_wind",
+        "mean_sea_level_pressure",
+        "geopotential_50", "geopotential_100", "geopotential_150", "geopotential_200",
+        "geopotential_250", "geopotential_300", "geopotential_400", "geopotential_500",
+        "geopotential_600", "geopotential_700", "geopotential_850", "geopotential_925",
+        "geopotential_1000",
+        "u_component_of_wind_50", "u_component_of_wind_100", "u_component_of_wind_150",
+        "u_component_of_wind_200", "u_component_of_wind_250", "u_component_of_wind_300",
+        "u_component_of_wind_400", "u_component_of_wind_500", "u_component_of_wind_600",
+        "u_component_of_wind_700", "u_component_of_wind_850", "u_component_of_wind_925",
+        "u_component_of_wind_1000",
+        "v_component_of_wind_50", "v_component_of_wind_100", "v_component_of_wind_150",
+        "v_component_of_wind_200", "v_component_of_wind_250", "v_component_of_wind_300",
+        "v_component_of_wind_400", "v_component_of_wind_500", "v_component_of_wind_600",
+        "v_component_of_wind_700", "v_component_of_wind_850", "v_component_of_wind_925",
+        "v_component_of_wind_1000",
+        "temperature_50", "temperature_100", "temperature_150", "temperature_200",
+        "temperature_250", "temperature_300", "temperature_400", "temperature_500",
+        "temperature_600", "temperature_700", "temperature_850", "temperature_925",
+        "temperature_1000",
+        "specific_humidity_50", "specific_humidity_100", "specific_humidity_150",
+        "specific_humidity_200", "specific_humidity_250", "specific_humidity_300",
+        "specific_humidity_400", "specific_humidity_500", "specific_humidity_600",
+        "specific_humidity_700", "specific_humidity_850", "specific_humidity_925",
+        "specific_humidity_1000",
+        "geopotential_at_surface", "land_sea_mask",
+      ]
+      in_img_size: [128, 256]
+      patch_size: 4          # 对齐 pretrain_final（L=2048，显存小，batch=4 装得下）
+      hidden_size: 1024
+      depth: 16              # 对齐 pretrain_final
+      num_heads: 16
+      mlp_ratio: 4.0
+      # ---- TSA (设计 B) 新增超参 ----
+      d_ch: 128              # 通道旁支维度（71×71 跨通道注意力的工作表示）
+      channel_num_heads: 4   # 71×71 注意力头数
+      use_activation_checkpointing: false  # 方案A：不用检查点，改用 batch=2（naive 71×71 反向显存大，batch4 会 cuDNN workaround 失败）
+      channel_k: null        # 方案 A：null → naive ChannelBlock（每位置 71×71），去掉 K=9
+      pool_k: 4              # 方案 A：桥2 的 query 数（K 个固定可学习 query 交叉注意力 71→4）
+
+# ---------------------------- DATA --------------------------------------------
+data:
+  root_dir: /data/stormer_h5/h5/
+  variables: [
+    "2m_temperature",
+    "10m_u_component_of_wind",
+    "10m_v_component_of_wind",
+    "mean_sea_level_pressure",
+    "geopotential_50", "geopotential_100", "geopotential_150", "geopotential_200",
+    "geopotential_250", "geopotential_300", "geopotential_400", "geopotential_500",
+    "geopotential_600", "geopotential_700", "geopotential_850", "geopotential_925",
+    "geopotential_1000",
+    "u_component_of_wind_50", "u_component_of_wind_100", "u_component_of_wind_150",
+    "u_component_of_wind_200", "u_component_of_wind_250", "u_component_of_wind_300",
+    "u_component_of_wind_400", "u_component_of_wind_500", "u_component_of_wind_600",
+    "u_component_of_wind_700", "u_component_of_wind_850", "u_component_of_wind_925",
+    "u_component_of_wind_1000",
+    "v_component_of_wind_50", "v_component_of_wind_100", "v_component_of_wind_150",
+    "v_component_of_wind_200", "v_component_of_wind_250", "v_component_of_wind_300",
+    "v_component_of_wind_400", "v_component_of_wind_500", "v_component_of_wind_600",
+    "v_component_of_wind_700", "v_component_of_wind_850", "v_component_of_wind_925",
+    "v_component_of_wind_1000",
+    "temperature_50", "temperature_100", "temperature_150", "temperature_200",
+    "temperature_250", "temperature_300", "temperature_400", "temperature_500",
+    "temperature_600", "temperature_700", "temperature_850", "temperature_925",
+    "temperature_1000",
+    "specific_humidity_50", "specific_humidity_100", "specific_humidity_150",
+    "specific_humidity_200", "specific_humidity_250", "specific_humidity_300",
+    "specific_humidity_400", "specific_humidity_500", "specific_humidity_600",
+    "specific_humidity_700", "specific_humidity_850", "specific_humidity_925",
+    "specific_humidity_1000",
+    "geopotential_at_surface", "land_sea_mask",
+  ]
+  list_train_intervals: [6, 12, 24]
+  steps: 1
+  val_lead_times: [6, 72]
+  data_freq: 6
+  batch_size: 2              # 方案A：naive 71×71 反向显存大，batch=2（batch4 会 cuDNN workaround 失败）
+  val_batch_size: 2
+  num_workers: 8
+  pin_memory: True
